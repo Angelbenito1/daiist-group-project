@@ -32,7 +32,7 @@ from application import ApplicationError, parse_application, to_text
 ROOT = Path(__file__).parent
 MODEL_PATH = ROOT / "models" / "credit_model.joblib"
 CACHE_DIR = ROOT / "cache"
-PROMPT_VERSION = "memo-v1"
+PROMPT_VERSION = "memo-v2"  # chosen by P3 on 28 Nov: see eval/prompt_comparison.csv
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 MAX_ATTEMPTS = 3  # Gemini sometimes answers 503/429 for a moment: retry before giving up
 
@@ -47,7 +47,12 @@ DECLINE_ABOVE = 0.40
 GRADE_NUM = {g: float(i + 1) for i, g in enumerate("ABCDEFG")}
 _BUNDLE = None
 
-PROMPT = """You are an assistant for a credit analyst at a consumer lender. Write a short memo for the analyst.
+# Component B prompts (P3). Every variant gets the same placeholders:
+# application, p, drivers, approve, decline, band. They are compared by
+# `uv run --env-file .env python judge.py generate` / `judge` (see judge.py).
+PROMPTS = {
+    # v1: the original. Gives the policy and lets the model apply it.
+    "memo-v1": """You are an assistant for a credit analyst at a consumer lender. Write a short memo for the analyst.
 
 Application (anonymised): {application}
 Model estimate: probability of default {p:.1%} (the portfolio average is about 19%).
@@ -58,7 +63,43 @@ Rules:
 - Use only the numbers above. Do not invent facts about the applicant.
 - 60 to 100 words, plain language, mention the two or three drivers that matter most.
 - Recommend exactly one of: approve, review, decline.
-Reply as JSON: {{"recommendation": "...", "memo": "..."}}"""
+Reply as JSON: {{"recommendation": "...", "memo": "..."}}""",
+
+    # v2: the policy band is computed in code and given to the model, which only
+    # explains it; a fixed structure and explicit faithfulness rules.
+    "memo-v2": """You write credit memos for an analyst at a consumer lender. The decision policy has already been applied in code: your job is to explain it, not to change it.
+
+FACTS (use nothing else):
+- Application (anonymised): {application}
+- Model probability of default: {p:.1%} (portfolio average about 19%).
+- Policy band: {band} (approve below {approve:.0%}, decline at {decline:.0%} or above, review in between).
+- Main drivers, as the change in the probability in percentage points compared with an average applicant: {drivers}
+
+WRITE three parts in one paragraph:
+1. One sentence with the probability of default and the policy band.
+2. Two or three sentences on the drivers above, with their numbers, in plain language.
+3. One sentence on what the analyst should check next.
+
+RULES:
+- The recommendation must be exactly the policy band: "{band}".
+- Quote only numbers that appear in FACTS. Do not compute new ratios, amounts or percentages.
+- Never mention names, contact details or anything about the applicant that is not in FACTS.
+- Between 60 and 100 words in total; aim for about 80.
+Reply only with JSON: {{"recommendation": "{band}", "memo": "..."}}""",
+
+    # v3: short instructions plus one worked example (few-shot) for tone and length.
+    "memo-v3": """Write a 60 to 100 word credit memo for a loan analyst, and a recommendation (approve, review or decline).
+
+Example, for a different and fictional application:
+Input: loan_amnt=8000; term=36; int_rate=7.9; grade=A; annual_inc=90000; dti=9.5; emp_length=10; home_ownership=MORTGAGE; purpose=credit_card | probability of default 6.2% | drivers: grade=A (-7.1 pp); int_rate=7.9 (-4.3 pp); dti=9.5 (-1.8 pp)
+Output: {{"recommendation": "approve", "memo": "The model estimates a 6.2% probability of default, below the {approve:.0%} approval threshold and the 19% portfolio average. The grade A rating lowers the risk by 7.1 points, the 7.9% interest rate by 4.3 points and the low 9.5% debt-to-income ratio by 1.8 points. Ten years of employment and an existing mortgage fit this profile. Recommendation: approve, with a routine check of the income documents."}}
+
+Now this application:
+Input: {application} | probability of default {p:.1%} | drivers: {drivers}
+Policy: approve if the probability is below {approve:.0%}, decline if it is {decline:.0%} or above, otherwise review. The portfolio average is about 19%.
+Use only the numbers in the input. No names or personal details. Reply only with JSON in the same format as the example.""",
+}
+PROMPT = PROMPTS[PROMPT_VERSION]
 
 
 # ---------- input ----------
@@ -156,21 +197,30 @@ def _call_gemini(key: str, model: str, prompt: str) -> dict:
     }
 
 
-def component_b(app: dict, a: dict) -> dict:
-    """Memo + recommendation. Never raises: on any failure it returns an 'error'."""
-    key = os.environ.get("GEMINI_API_KEY")
-    if not key:
-        return {"error": "GEMINI_API_KEY is not set (put it in .env, or in Render's Environment page)"}
-
-    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-    VERSIONS["component_b"] = f"{model}/{PROMPT_VERSION}"
-    drivers = "; ".join(
+def drivers_text(a: dict) -> str:
+    """Component A's drivers as the one line the prompts (and the judge) read."""
+    return "; ".join(
         f"{d['feature']}={d['value']:g} ({d['effect_pp']:+.1f} pp)" if isinstance(d["value"], float)
         else f"{d['feature']}={d['value']} ({d['effect_pp']:+.1f} pp)"
         for d in a["drivers"]
     )
-    prompt = PROMPT.format(application=to_text(app), p=a["probability_default"], drivers=drivers,
-                           approve=APPROVE_BELOW, decline=DECLINE_ABOVE)
+
+
+def component_b(app: dict, a: dict, prompt_version: str | None = None) -> dict:
+    """Memo + recommendation. Never raises: on any failure it returns an 'error'.
+
+    `prompt_version` is only for comparing prompts (judge.py); the app uses PROMPT_VERSION.
+    """
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        return {"error": "GEMINI_API_KEY is not set (put it in .env, or in Render's Environment page)"}
+
+    version = prompt_version or PROMPT_VERSION
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    if prompt_version is None:
+        VERSIONS["component_b"] = f"{model}/{PROMPT_VERSION}"
+    prompt = PROMPTS[version].format(application=to_text(app), p=a["probability_default"], drivers=drivers_text(a),
+                                     approve=APPROVE_BELOW, decline=DECLINE_ABOVE, band=a["band"])
 
     cache_file = CACHE_DIR / (hashlib.sha256((model + prompt).encode()).hexdigest()[:24] + ".json")
     use_cache = os.environ.get("LLM_CACHE") == "1"
@@ -178,9 +228,12 @@ def component_b(app: dict, a: dict) -> dict:
         return json.loads(cache_file.read_text())
 
     out = None
+    started = time.perf_counter()
     for attempt in range(MAX_ATTEMPTS):
         try:
             out = _call_gemini(key, model, prompt)
+            out["prompt_version"] = version
+            out["latency_s"] = round(time.perf_counter() - started, 3)  # kept in the cache too
             break
         except Exception as exc:  # network, quota, overload, bad JSON...
             text = str(exc)
