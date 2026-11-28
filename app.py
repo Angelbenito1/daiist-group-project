@@ -43,19 +43,55 @@ def serve(raw_input: str) -> dict:
 
 # --- App tab -----------------------------------------------------------------
 
+BAND_LABELS = {"approve": "🟢 Approve", "review": "🟡 Review", "decline": "🔴 Decline"}
+FEATURE_LABELS = {
+    "loan_amnt": "Loan amount", "term": "Term (months)", "int_rate": "Interest rate (%)",
+    "grade": "Grade", "annual_inc": "Annual income", "dti": "Debt-to-income (%)",
+    "emp_length": "Years employed", "home_ownership": "Home ownership", "purpose": "Purpose",
+}
+
+
+def risk_card(a: dict) -> str:
+    """Component A's output as a short card: probability, policy band and top drivers."""
+    if "error" in a:
+        return f"### Not scored\nThe model was not run: {a['error']}."
+    p = a["probability_default"]
+    lines = [
+        f"### Probability of default: {p:.1%}",
+        f"**Policy band: {BAND_LABELS.get(a['band'], a['band'])}** "
+        f"(approve below {pipeline.APPROVE_BELOW:.0%}, decline at {pipeline.DECLINE_ABOVE:.0%} or above, "
+        "review in between). Portfolio average: about 19%.",
+        "",
+        "| Top drivers | Value | Effect on risk |",
+        "|---|---|---|",
+    ]
+    for d in a["drivers"]:
+        value = f"{d['value']:g}" if isinstance(d["value"], float) else d["value"]
+        arrow = "▲ raises" if d["effect_pp"] > 0 else "▼ lowers" if d["effect_pp"] < 0 else "no change"
+        lines.append(f"| {FEATURE_LABELS.get(d['feature'], d['feature'])} | {value} | {arrow} {abs(d['effect_pp']):.1f} pp |")
+    lines.append("\n<small>Effect: change in percentage points compared with typical applicants.</small>")
+    return "\n".join(lines)
+
+
 def on_run(raw_input):
     if raw_input is None or not str(raw_input).strip():
         raise gr.Error("Give me an input first.")
     record = serve(raw_input)
     outputs = record["outputs"]
-    reasons = outputs["component_b"].get("review_reasons", [])
-    why = ", ".join(REVIEW_LABELS.get(r, r) for r in reasons)
-    status = f"⚠️ **Sent to a person for review** ({why})." if record["review"] else "✅ Handled automatically."
+    b = outputs["component_b"]
+    reasons = b.get("review_reasons", [])
+    if record["review"]:
+        why = "\n".join(f"- {REVIEW_LABELS.get(r, r)}" for r in reasons)
+        status = f"### ⚠️ Sent to a person for review\n{why}"
+    else:
+        status = f"### ✅ Handled automatically: {b.get('recommendation', '')}"
+    status += f"\n\n<small>Latency {record['latency_s']} s · {record['tokens']} tokens · cost €{record['cost_eur']:.4f}</small>"
     return (
         outputs["component_a"],
-        outputs["component_b"]["reply"],
-        f"{status}  Latency {record['latency_s']} s, cost €{record['cost_eur']:.4f}.",
+        b["reply"],
+        status,
         record["id"],
+        risk_card(outputs["component_a"]),
     )
 
 
@@ -109,14 +145,18 @@ with gr.Blocks(title=TITLE) as demo:
             label="Examples (fictional applications; the last one is out of scope)",
         )
         run_button = gr.Button("Run", variant="primary")
-        with gr.Row():
-            out_a = gr.JSON(label="Component A: risk model")
-            out_b = gr.Textbox(label="Component B: credit memo", lines=6)
         status = gr.Markdown()
+        with gr.Row():
+            with gr.Column():
+                gr.Markdown("**Component A: risk model**")
+                risk = gr.Markdown()
+            out_b = gr.Textbox(label="Component B: credit memo (Gemini)", lines=8)
+        with gr.Accordion("Raw model output (JSON)", open=False):
+            out_a = gr.JSON(label="Component A: risk model")
         with gr.Row():
             up = gr.Button("👍")
             down = gr.Button("👎")
-        run_button.click(on_run, raw_input, [out_a, out_b, status, request_id], api_name="run")
+        run_button.click(on_run, raw_input, [out_a, out_b, status, request_id, risk], api_name="run")
         up.click(lambda rid: on_feedback(rid, +1), request_id, None, api_name=False)
         down.click(lambda rid: on_feedback(rid, -1), request_id, None, api_name=False)
 
