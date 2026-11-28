@@ -83,6 +83,42 @@ Ratio 3.7, so approving pays off below a probability of default of 2,200 / (2,20
 The current placeholder sends 60% of applications to a person (36 of the 50 normal cases in `eval/cases.csv`), and declines only above 40% although the break-even is about 21%. With 15% / 29%, 37% go to review, close to the 35% row of the business case. Limit: the break-even varies a lot by grade (central costs: 7% for grade A, whose thin margin barely covers a default, up to 45% for G), so a later version could use one threshold per grade.
 
 **Drivers.** For each feature, the applicant's value is swapped for those of 100 real training applicants (saved in the model file) and the probabilities are averaged; the driver's effect is the applicant's probability minus that average. This replaced a single median value, which for categories such as grade or purpose compared every applicant with one arbitrary "typical" value. It takes about 20–30 ms per request.
+#### Component B: Gemini memo and LLM judge
+
+*Written by P3 (Andrés). Every number comes from `uv run python judge.py generate --limit 30`, `judge.py judge` and `judge.py agreement`, run on 28 Nov 2026 with `gemini-3.5-flash-lite`, `LLM_CACHE=1` and the model in `main` at that date. Files: `eval/memos.csv`, `eval/judged.csv`, `eval/prompt_comparison.csv`, `eval/human_labels.csv`, `eval/judge_agreement.csv`.*
+
+**What a good memo is.** (1) Faithful: it uses only the numbers and facts it was given, and describes each driver in the right direction; (2) consistent: its recommendation equals the policy band of component A; (3) 60 to 100 words; (4) no personal data. A memo is good only if all four hold.
+
+**Prompts compared.** Three variants on the first 30 valid applications of `eval/cases.csv` (90 memos, 0 Gemini errors). `memo-v1` gives the policy and lets the model apply it. `memo-v2` gives the band already computed in code, asks the model only to explain it in a fixed three-part structure, and forbids computing new numbers. `memo-v3` uses short instructions plus one worked example (few-shot).
+
+| | memo-v1 | **memo-v2** | memo-v3 |
+|---|---|---|---|
+| Good memos (LLM judge) | 86.7% | **96.7%** | 93.3% |
+| Good memos (code checks) | 90.0% | **100%** | 100% |
+| 60 to 100 words | 90.0% | **100%** | 100% |
+| Recommendation = band | 100% | 100% | 100% |
+| Every number in the memo was given (code) | 100% | 100% | 100% |
+| Mean words | 89.1 | 75.7 | 84.1 |
+| Mean tokens in / out | 282 / 161 | 376 / 125 | 460 / 155 |
+| Mean cost per memo | €0.00045 | **€0.00039** | €0.00049 |
+| Median / p95 latency | 1.09 s / 2.52 s | 1.02 s / 4.58 s | 1.03 s / 2.85 s |
+
+We chose **memo-v2** (`PROMPT_VERSION` in `pipeline.py`): most good memos, always the right length, and the cheapest because its answers are shorter. Its p95 latency is higher (one slow call of 6.3 s in 30); with 30 calls per variant this tail is noisy. Cost uses the list price of $0.30 input and $2.50 output per million tokens (output includes thinking tokens), converted to €0.28 and €2.30 (`LLM_EUR_PER_M_INPUT/OUTPUT`). One memo costs about €0.0004, i.e. €0.08 a day at 200 applications.
+
+**LLM judge** (`judge.py`). Gemini at temperature 0 reads the same facts as the memo writer and scores faithful, consistent, no personal data and clear, with a one-line reason. Its final label is good only if its verdict is good and the memo has 60 to 100 words (counted in code, because LLMs count words badly). Code checks run beside it: word count, recommendation = band, every number in the memo must be one of the given numbers (rounding allowed), and a regex for emails, phones and titles with names. Judging the 90 memos cost €0.027.
+
+**Judge against my own labels.** I labelled 24 memos (8 per prompt, chosen with some that the code checks flag, without seeing the judge's verdict): 20 good, 4 bad.
+
+| | Agreement | Cohen's kappa |
+|---|---|---|
+| LLM judge | 95.8% (23 of 24) | 0.83 |
+| Code checks only | 95.8% | 0.83 |
+
+The one disagreement (`c06-v3`): the memo says "the B grade and 10.15% interest rate lower risk by 1.9 points", but the grade was not one of the drivers; only the interest rate was. I labelled it bad, the judge said good. The other three bad memos were too long (107 to 109 words, all `memo-v1`), which both the judge and the code caught.
+
+**Known failure cases.** (1) Wrong or mixed driver attribution: the memo merges a non-driver into a driver's effect (`c06-v3`), or explains the direction of a driver against its sign (`c13-v1`, `c13-v3`, `c15-v2` flagged by the judge; not all of them checked by hand, and the judge's reason for `c20-v3` looks wrong itself). The number check cannot see this, because every number is correct. (2) Length: `memo-v1` went over 100 words in 3 of 30 memos. (3) In `memo-v2` the model is told the band, so the "memo contradicts score" review reason will rarely fire; we keep it in `run()` as a safety net for broken answers. The memo never decides on review: that rule stays in `run()`.
+
+**Limits.** 30 cases per prompt and 24 labels by one person, so a difference of one or two memos is within noise; the judge uses the same model family as the writer, which can share its blind spots; the euro price depends on the exchange rate.
 
 ### End to end
 
