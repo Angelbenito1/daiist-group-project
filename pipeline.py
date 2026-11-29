@@ -38,11 +38,11 @@ MAX_ATTEMPTS = 3  # Gemini sometimes answers 503/429 for a moment: retry before 
 
 VERSIONS = {"component_a": "credit-model-not-loaded", "component_b": f"gemini-{PROMPT_VERSION}"}
 
-# PLACEHOLDER thresholds on the probability of default. They must be tuned on the
-# evaluation set (cost of a bad approval vs. cost of a lost good customer) and
-# justified in REPORT.md.
-APPROVE_BELOW = 0.12
-DECLINE_ABOVE = 0.40
+# Thresholds on the probability of default, set by P1 and P5 on 29 Nov from P2's cost of
+# errors (approve below the break-even under pessimistic costs, decline above it under
+# optimistic costs) and checked on eval/cases.csv: see eval/thresholds.csv and REPORT.md.
+APPROVE_BELOW = 0.15
+DECLINE_ABOVE = 0.29
 
 GRADE_NUM = {g: float(i + 1) for i, g in enumerate("ABCDEFG")}
 _BUNDLE = None
