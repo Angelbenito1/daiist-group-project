@@ -199,7 +199,7 @@ Almost all the cost and time is the Gemini memo. At 200 applications a day (6,00
 
 ## Operations
 
-*P6 (Francisco). Numbers from `uv run python tune_alert.py` and `main.py drift-demo`, run on 25 Nov with the model in `main` at that date. Neither calls Gemini.*
+*P6 (Francisco). Numbers from `uv run python tune_alert.py` and `main.py drift-demo`, re-run on 30 Nov with the final model and `data/test_split.csv`. Neither calls Gemini.*
 
 **What we log.** Every request is one record (`logbook.py`): input summary without personal data, features, outputs of both components, versions, review flag, latency, tokens, cost, plus `p_default`, `band`, `recommendation` and `review_reasons`. Thumbs up/down are a second table. On Render the logs go to Postgres, so they survive restarts. The Monitoring tab shows the share sent to review, the share of 👎, mean probability and confidence over time, and a summary with each review reason, latency, cost and the drift table.
 
@@ -215,25 +215,25 @@ Almost all the cost and time is the Gemini memo. At 200 applications a day (6,00
 | annual_inc | 0.134 | 0.063 | 0.5 |
 | term | 0.001 | 0.003 | 0.5 |
 | grade_num | 0.150 | 4.600 | 0.5 |
-| p_default | 0.231 | 4.287 | 0.5 |
-| confidence | 0.236 | 4.302 | 0.5 |
+| p_default | 0.132 | 5.390 | 0.5 |
+| confidence | 0.138 | 5.433 | 0.5 |
 
-**False alarms and detection** (`tune_alert.py`, 200 random windows each). The first rule (window 20, 2 x noise) fired on about half of the normal windows.
+**False alarms and detection** (`tune_alert.py`, 200 random windows of 2,000 held-out loans each). The first rule (window 20, 2 x noise) fired on about half of the normal windows.
 
 | NOISE_MULTIPLE | Window | False alarms, normal traffic | Detection, shifted traffic |
 |---|---|---|---|
-| 2 | 20 | 54% | 100% |
-| 3 | 40 | 16% | 100% |
-| 4 | 40 | 5% | 100% |
-| **5** | **40** | **2%** | **100%** |
-| 5 | 50 | 2% | 100% |
-| 6 | 40 | 0.5% | 100% |
+| 2 | 20 | 51% | 100% |
+| 3 | 40 | 14% | 100% |
+| 4 | 40 | 2% | 100% |
+| **5** | **40** | **1%** | **100%** |
+| 5 | 100 | 1% | 100% |
+| 6 | 40 | 1% | 100% |
 
-We keep **NOISE_MULTIPLE = 5 and MIN_WINDOW = 40**: it catches the shifted segment every time and false-alarms on about 1 window in 50. If 10% of the traffic is from the new segment it is caught 2% of the time, 30% -> 17%, 50% -> 76%, 100% -> 100%: it is for a real change of customer mix; a few unusual applications still reach a person through the review rule.
+We keep **NOISE_MULTIPLE = 5 and MIN_WINDOW = 40**: it catches the shifted segment every time and false-alarms on about 1 window in 100, also at the window of 100 that the app checks. If 10% of the traffic is from the new segment it is caught 2% of the time, 30% -> 8%, 50% -> 72%, 100% -> 100%: it is for a real change of customer mix; a few unusual applications still reach a person through the review rule.
 
 **Thumbs-down alert.** It fires when more than 30% of at least 40 rated requests are 👎 (was 40%). If analysts normally give 👎 to 15% of memos (assumption, no real feedback yet), it fires by chance 0.4% of the time; if quality drops to 50% 👎 it fires 99% of the time.
 
-**Limits.** These numbers are from 25 Nov, with an earlier model, and windows of 100 (the size the app checks) were not re-measured: normal traffic was simulated with 250 held-out loans in windows of at most 50. The 15% 👎 rate is an assumption. If the model is retrained, rerun `main.py reference` and `tune_alert.py`.
+**Limits.** Normal traffic is a sample of 2,000 held-out loans, so these rates come from 200 random windows and are estimates; the 15% 👎 rate is an assumption until there is real feedback. If the model is retrained, rerun `main.py reference` and `tune_alert.py`.
 
 ## Failures
 
@@ -279,4 +279,4 @@ Limits: only 61 real loans; no record of analysts' decisions; Lending Club data 
 
 ## AI use
 
-We used Claude (Anthropic) throughout. Santiago used it to choose the product and the business case, split the work across six roles with a shared prompt, and write and debug the parser, training script, pipeline, evaluation files and drift-tuning script, running and checking every command himself. Each teammate used Claude with that same prompt for their own piece. Gemini is part of the product (memo writer and judge). Every number in this report comes from a command we ran, the judge was compared against 24 hand-written labels, and the thresholds and cost assumptions are our own decisions. [Each member: add anything you did without AI or changed after it.]
+We used Claude (Anthropic) throughout. Santiago used it to choose the product and the business case, split the work across six roles with a shared prompt, and write and debug the parser, training script, pipeline, evaluation files and drift-tuning script, running and checking every command himself. Each teammate used Claude with that same prompt for their own piece. Gemini is part of the product (memo writer and judge). Every number in this report comes from a command we ran, the judge was compared against 24 hand-written labels, and the thresholds and cost assumptions are our own decisions. 
