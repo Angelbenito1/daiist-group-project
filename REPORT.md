@@ -9,32 +9,60 @@
 
 ## Business case
 
-Product. Loan Screening Copilot: a credit-risk model scores a consumer-loan application, and Gemini turns the score and its main drivers into a short credit memo with a recommendation (approve, review or decline).
+**Product.** Loan Screening Copilot: a credit-risk model scores a consumer-loan application, and Gemini turns the score and its main drivers into a short credit memo.
 
-User and decision. A credit analyst at a consumer lender or fintech. For each incoming application they decide: approve quickly, send to full review, or decline.
+**User and decision.** A credit analyst at a consumer lender or fintech. For each application they decide: approve quickly, send to full review, or decline.
 
-Baseline today. The analyst reads the application and writes the memo by hand, about 12 minutes per case. As a second baseline we use a simple cutoff rule: approve if grade is A to C and DTI is below 25; decline if grade is F or G, or DTI is 35 or more; otherwise manual review. Both are compared with the product on the same evaluation cases.
+**Baseline today.** The analyst reads the application and writes the memo by hand, about 12 minutes per case. The second baseline is a simple cutoff rule: approve if grade is A to C and DTI is below 25; decline if grade is F or G, or DTI is 35 or more; otherwise manual review. Both are compared with the product on the same evaluation cases.
 
-Success metric. The share of evaluation cases where the final decision matches the correct one (the real outcome of the loan, or "review" for grey-zone cases), against the cutoff rule; supported by AUC and PR-AUC of the model, the memo's faithfulness, time per case and cost per request. Results are in the Evaluation section.
+**Success metric.** Share of evaluation cases where the final decision matches the correct one (the real outcome of the loan, or "review" for grey-zone cases), against the cutoff rule. It is supported by the model's AUC and PR-AUC, the memo's faithfulness, time per case and cost per request (Evaluation section).
 
-Value in euros (assumptions, not measurements). Volume 200 applications a day, loaded analyst cost 35 euros an hour.
+**Value in euros (assumptions, not measurements).** 200 applications a day and a loaded analyst cost of 35 euros an hour give a baseline of 200 x 12 min = 40 h = 1,400 euros a day. With the product, a case sent to a person takes about 6 minutes (memo and drivers are ready) and an automatic case gets a 1-minute spot check. The LLM costs about 0.0004 euros per request, 0.08 euros a day.
 
-Baseline: 200 x 12 min = 40 h = 1,400 euros a day.
-With the product, a case sent to a person takes about 6 minutes (memo and drivers are ready) and an automatic case gets a 1-minute spot check. The LLM costs about 0.0004 euros per request, 0.08 euros a day.
-Share sent to a person	Analyst hours a day	    Cost a day	Saving a day
-20%	                        6.7 h	            233 euros	1,167 euros
-35%	                        9.2 h	            321 euros	1,079 euros
-50%	                        11.7 h	            408 euros	992 euros
+| Share sent to a person | Analyst hours a day | Cost a day | Saving a day |
+| --- | --- | --- | --- |
+| 20% | 6.7 h | 233 euros | 1,167 euros |
+| 35% | 9.2 h | 321 euros | 1,079 euros |
+| 50% | 11.7 h | 408 euros | 992 euros |
 
-The row that applies is the share our review rule sends to a person on the evaluation set: [FILL]. The saving depends on the assumptions above (volume, wage, minutes per case), so it is an order of magnitude, not a forecast.
+Our review rule sends 37% of applications to a person (Decision section), so the 35% row applies: a saving of about 1,100 euros a day, or about 270,000 euros over 250 working days. This is an order of magnitude that depends on volume, wage and minutes per case, not a forecast.
 
 ## Architecture
 
-*The two components and how one feeds the other: a diagram plus a short walk-through of one request from input to output. Which models or APIs, and why those. What you reused from assignments 1–3, and whose it was.*
+The analyst pastes one application as a line of text. A parser validates it; component A scores it; component B explains the score; a rule decides whether a person must look at it; everything is logged.
+
+```mermaid
+flowchart LR
+  U["Analyst pastes one line"] --> P["Parser and validator<br/>application.py"]
+  P -- invalid --> R["Refuse and send to a person<br/>no model call"]
+  P -- valid --> A["Component A<br/>calibrated gradient boosting<br/>probability, band, 3 drivers"]
+  A --> B["Component B<br/>Gemini, prompt memo-v2<br/>explains the band"]
+  A --> V["Review rule"]
+  B --> V
+  R --> L[("Log in Postgres")]
+  V --> L
+  V --> O["App tab<br/>outcome, score, drivers, memo"]
+  L --> M["Monitoring tab<br/>drift, thumbs-down, review reasons"]
+```
+
+**One request.** For `loan_amnt=12000; term=36; int_rate=13.5; grade=C; annual_inc=52000; dti=18.2; emp_length=3; home_ownership=RENT; purpose=debt_consolidation`, component A returns a probability of default of 20.4%, the band "review" (between 15% and 29%) and the three drivers that move it most (grade C +2.4 points, a 36-month term -2.2, renting +1.8). Component B receives that output, not the raw application: its prompt gets the band already decided by code and writes a 60 to 100 word memo that explains it. The review rule sends the case to a person for the reason "grey zone". The record (summary, features, both outputs, versions, latency, tokens, cost) goes to the log, and the Monitoring tab reads it.
+
+**Models and why.**
+- *Component A:* a scikit-learn pipeline (gradient boosting with sigmoid calibration), 137 KB. Lending Club data is tabular and ranking quality was the same for all families within noise, so we took the one with the best validation PR-AUC that fits a free Render instance (512 MB RAM). The probability is calibrated because the thresholds read it as a real default rate.
+- *Component B:* Gemini `gemini-3.5-flash-lite`, one of the allowed services. It is cheap (about 0.0004 euros per memo) and fast (about 1 to 2 seconds). Other Gemini models answered 503 when we tried them and `gemini-2.5-flash` is no longer available. The code retries up to 3 times on 429 or 503.
+- *Hand-off:* A's output is B's input, and the review rule uses both. If Gemini fails, the case goes to a person with A's score.
+
+**What we reused.** The Lending Club dataset and the idea of a default model come from Santiago's assignment 1, but the code was rewritten as a small scikit-learn pipeline. The approach of judging an LLM against one's own labels comes from Andrés's assignment 3 [Andrés: confirm or delete]. The app skeleton, logging, drift check and `check.py` come from the professor's template.
 
 ## Data
 
-*Where each component's data comes from, with links, licences and sizes. Confirm that there is no personal data in your inputs or logs.*
+**Component A.** The Lending Club accepted-loans file for 2007 to 2018 Q4 (Kaggle, `accepted_2007_to_2018Q4.csv.gz`, 374 MB compressed) [check the licence on the Kaggle page before submitting]. It has 1,345,350 finished loans; we sample 200,000. Only 9 application fields and the loan outcome are read. Free-text and identifier columns (job title, description, zip code, member id) are never loaded.
+
+**Component B.** It has no dataset: it uses the Gemini API. Its evaluation uses the 71 end-to-end cases and 24 hand labels described in Evaluation.
+
+**Evaluation and monitoring files.** `eval/cases.csv` (65 applications from the held-out test split plus 6 hand-written out-of-scope inputs), `eval/reference.csv` (200 held-out applications), `eval/shifted.csv` (50 held-out applications altered on purpose) and `eval/human_labels.csv` (24 memo labels).
+
+**No personal data.** Lending Club is anonymised and the app only reads structured fields. The log stores a normalised summary of the parsed fields; an invalid input is logged only as "invalid input (N words)", never its text. The examples shown in the app are fictional.
 
 ## Evaluation
 
@@ -241,28 +269,27 @@ We keep **NOISE_MULTIPLE = 5 and MIN_WINDOW = 40**: it catches the shifted segme
 All wrong decisions come from component A, and 5 of the 10 are hard cases picked on purpose because the outcome contradicts the risk (for example `c56`, grade A at 7.99% that defaulted). With only the nine application fields, a 6% to 9% probability of default still means some loans default: the policy accepts these errors because declining every such loan would lose far more good customers. The six lost customers had probabilities between 31% and 56%, above the 29% at which declining is cheaper on average. What we would fix first: add credit-history fields (P2's analysis shows tuning the model no longer helps), and consider one threshold per grade, because the break-even differs a lot between grade A and grade G.
 
 ## Decision
+" por esta
 
-Which cases go to a person. A case goes to a person if any of these holds:
+## Decision
 
-the default probability is in the grey zone, between 12% and 40% (thresholds confirmed on the evaluation set: [FILL final values]);
-the memo's recommendation contradicts the model's band;
-Gemini is unavailable (quota or overload), so there is no memo;
-the input is not a valid application (missing fields or values out of range); it is refused without calling the model.
+**Which cases go to a person.** A case goes to a person if any of these holds:
+- the default probability is in the grey zone;
+- the memo's recommendation contradicts the model's band;
+- Gemini is unavailable (quota or overload), so there is no memo;
+- the input is not a valid application (missing fields or values out of range); it is refused without calling the model.
 
-Cases a day for a person = share flagged x volume, for example [FILL]% x 200 = [FILL] cases a day.
+**Thresholds.** They come from the cost of the two errors (Component A section). For an average loan, approving one that defaults costs about 8,000 dollars and declining a good customer about 2,200, so approving pays off below a default probability of 21.5%. Because the cost figures are assumptions, we use the range that comes from an optimistic and a pessimistic case (15% to 29%): approve below **15%**, decline at **29%** or above, and send the rest to a person. On the 50,000 held-out loans this approves 43%, declines 20% and sends 37% to a person, about 74 cases a day at 200 applications. On our evaluation cases, 15% / 29% sends 50% of 50 random loans to a person instead of 72% with the earlier 12% / 40%, with the same accuracy and the same 4 bad approvals (see End to end).
 
-How the thresholds are justified. Approving a loan that later defaults costs more than declining a good customer. If a bad approval costs 5 times a lost good customer (assumption), approving pays off only below a default probability of 1 / (1 + 5), about 17%. We start from 12% for approval and 40% for decline, and adjust them on the evaluation set: [FILL why].
+**Go / no-go.** Conditional go, as an assistant for analysts and not as an automatic decision-maker. Conditions and evidence:
+1. The product is at least as good as the cutoff rule. It gets 72.2% (26 of 36) of the automatic decisions on real loans right, the same as the rule, but its wrong decisions cost 741 dollars per loan against 1,216 (about 40% less): 4 bad approvals against 9, at the price of 6 lost good customers against 1. It also sends 8 of 8 review cases to a person (the rule, 3 of 8) and refuses 10 of 10 invalid inputs.
+2. The memo is faithful according to the judge, which agrees with our own labels: 95.7% good memos end to end (66 of 69, 100% on code checks) and 95.8% agreement (kappa 0.83) on 24 labels.
+3. Cost and time: EUR 0.0004 per request (limit 0.01), about EUR 2.37 a month at 6,000 requests; median 0.89 s and p95 1.97 s per request; 3.6 minutes of analyst time per case against 12 by hand.
+4. The drift alert stays quiet on normal traffic and fires on shifted traffic (Operations section).
 
-Go / no-go. Draft: conditional go, as an assistant for analysts and not as an automatic decision-maker. Conditions and the evidence for each:
+Limits: only 61 real loans in the evaluation set, so one or two cases move a percentage by several points; we cannot measure the analyst's own accuracy because we have no record of their decisions; minutes per case use the assumptions of the business case. The data is Lending Club (US loans, 2007 to 2018, anonymised), so this is a prototype that would need retraining on the lender's own data. Credit scoring is a high-risk use under the EU AI Act, so a person must stay in the loop and be able to override the system.
 
-The product matches the correct decision on at least as many evaluation cases as the cutoff rule: [FILL result].
-The memo is faithful to the model's numbers according to the judge, which agrees with our own labels: [FILL agreement].
-Cost per request below 0.01 euros and less time per case than the 12-minute baseline: [FILL].
-The drift alert stays quiet on normal traffic and fires on shifted traffic: shown in the Operations section.
-
-Limits: the data is Lending Club (US loans, 2007 to 2018, anonymised), so this is a prototype and would need retraining on the lender's own data. Credit scoring is a high-risk use under the EU AI Act, so a person must stay in the loop and be able to override the system.
-
-Final decision: [FILL go, no-go, or go with these conditions, after P5's results].
+**Final decision: conditional go.** Use it to prepare and prioritise analysts' work, never to approve or decline alone: on the real loans it decides automatically (about half of them) it is as accurate as a simple rule, so its value is the cheaper errors, the memo and the time saved, not better accuracy.
 
 ## Bonus: reinforcement learning
 
@@ -270,8 +297,12 @@ Final decision: [FILL go, no-go, or go with these conditions, after P5's results
 
 ## How to run it
 
-*Anything beyond SETUP.md that the professor needs to run it: which keys, any download step, how long the first run takes.*
+1. `uv sync`, then copy `.env.example` to `.env` and set `GEMINI_API_KEY`. It is the only required variable; the others have defaults (`GEMINI_MODEL`, the two euro prices, `LLM_CACHE`).
+2. `uv run --env-file .env python app.py` and open http://localhost:7860. The model file `models/credit_model.joblib` is in the repo, so nothing has to be downloaded or trained. Start-up takes a few seconds.
+3. The public app is on Render's free plan: after 15 minutes without visits it sleeps and the first request takes up to about a minute.
+4. `check.py` makes about 100 Gemini calls (the drift demo), so a free key can run out of quota; run it once, with `LLM_CACHE=1`.
+5. To retrain the model you need the Lending Club file: `uv run python train_model.py --csv <file> --max-rows 200000`.
 
 ## AI use
 
-*What you used and how, or "none".*
+We used Claude (Anthropic) throughout. Santiago used it to choose the product and the business case, split the work across six roles with a shared prompt, and write and debug the parser, the training script, the pipeline, the evaluation files and the drift-tuning script, always running and checking the commands himself. Each teammate used Claude with that same prompt for their own piece. Gemini is part of the product (the memo writer and the judge). What we checked ourselves: every number in this report comes from a command we ran, the judge was compared against 24 labels written by hand, and the thresholds and cost assumptions are our own decisions. [Each member: add anything you did without AI or changed after it.]
