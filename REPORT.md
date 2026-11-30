@@ -1,9 +1,9 @@
 # Group Assignment Report
 
-- **Team** (Blackboard group name):
-- **Section**: [BBADBA 5A | BBADBA 5B | PPLEDBA 5A]
+- **Team** (Blackboard group name): Group 7
+- **Section**: BBADBA 5A
 - **App URL** (on Render): https://loan-screening-copilot.onrender.com
-- **Final commit** (tag `final`):
+- **Final commit** (tag `final`): the commit tagged `final`, which contains this report
 
 *At most about 3,000 words, tables excluded. Members and who did what go in CONTRIBUTIONS.md.*
 
@@ -49,11 +49,11 @@ flowchart LR
 
 **Models and why.** Component A is a scikit-learn gradient boosting pipeline with sigmoid calibration (137 KB): the data is tabular, all model families ranked the same within noise, and the probability must be calibrated because the thresholds read it as a real default rate. Component B is Gemini `gemini-3.5-flash-lite`, one of the allowed services: about 0.0004 euros and 1 second per memo, retried up to 3 times on 429 or 503. A's output is B's input and the review rule uses both; if Gemini fails, the case goes to a person with A's score.
 
-**What we reused.** The Lending Club dataset and the idea of a default model come from Santiago's assignment 1, but the code was rewritten as a small scikit-learn pipeline. The approach of judging an LLM against one's own labels comes from Andrés's assignment 3 [Andrés: confirm or delete]. The app skeleton, logging, drift check and `check.py` come from the professor's template.
+**What we reused.** The Lending Club dataset and the idea of a default model come from Santiago's assignment 1, but the code was rewritten as a small scikit-learn pipeline. The app skeleton, logging, drift check and `check.py` come from the professor's template.
 
 ## Data
 
-**Component A.** Lending Club accepted loans 2007 to 2018 Q4 (Kaggle, `accepted_2007_to_2018Q4.csv.gz`, 374 MB) [check the Kaggle licence before submitting]: 1,345,350 finished loans, of which we sample 200,000. Only 9 application fields and the outcome are read; free-text and identifier columns are never loaded.
+**Component A.** Lending Club accepted loans 2007 to 2018 Q4 (Kaggle, `accepted_2007_to_2018Q4.csv.gz`, 374 MB): 1,345,350 finished loans, of which we sample 200,000. Only 9 application fields and the outcome are read; free-text and identifier columns are never loaded.
 
 **Component B.** No dataset: it calls the Gemini API and is evaluated on the cases and labels below.
 
@@ -195,7 +195,7 @@ With the same number of automatic decisions and the same share right, the Copilo
 
 \* The mean of A is pulled up by one slow first request that loads the model file.
 
-Almost all the cost and time is the Gemini memo. At 200 applications a day (6,000 requests a month) Gemini costs about €2.37 a month, against about €1,400 a day of analyst time today. The judge is used only to evaluate (€0.00029 per memo). Limit: the free Gemini tier has per-minute and daily limits, and the euro price depends on the exchange rate.
+Almost all the cost and time is the Gemini memo. On Render's free plan the latency seen in the Monitoring tab is higher (median 14 s over the first 11 requests, which include wake-ups from sleep and slow Gemini calls), so the figures above, measured locally, describe the models and not the free hosting. At 200 applications a day (6,000 requests a month) Gemini costs about €2.37 a month, against about €1,400 a day of analyst time today. The judge is used only to evaluate (€0.00029 per memo). Limit: the free Gemini tier has per-minute and daily limits, and the euro price depends on the exchange rate.
 
 ## Operations
 
@@ -259,7 +259,7 @@ All wrong decisions come from component A, and 5 of the 10 are hard cases picked
 
 **Thresholds.** From the cost of the two errors (Component A section) and the range of its optimistic and pessimistic cases: approve below **15%**, decline at **29%** or above, send the rest to a person. On the 50,000 test loans that is 43% approved, 20% declined and 37% to a person: about 74 cases a day at 200 applications. On our evaluation cases it sends 50% of 50 random loans instead of 72% with the earlier 12% / 40%, with the same accuracy and the same 4 bad approvals.
 
-**Go / no-go.** Conditional go, as an assistant for analysts and not as an automatic decision-maker. Conditions and evidence:
+**Go / no-go.** Conditional go, as an assistant for analysts with a human spot check on automatic decisions, not as a fully autonomous decision-maker. Conditions and evidence:
 1. At least as good as the cutoff rule: the same 72.2% (26 of 36) of automatic decisions right, but wrong decisions cost $741 per loan against $1,216 (about 40% less): 4 bad approvals against 9, at the price of 6 lost good customers against 1. All 8 review cases and 10 of 10 invalid inputs are handled (the rule: 3 of 8).
 2. Faithful memos, with a judge that agrees with our labels: 95.7% good end to end (66 of 69); 95.8% agreement (kappa 0.83).
 3. Cost and time: €0.0004 per request (limit €0.01), about €2.37 a month; p95 1.97 s; 3.6 analyst minutes per case against 12.
@@ -267,7 +267,7 @@ All wrong decisions come from component A, and 5 of the 10 are hard cases picked
 
 Limits: only 61 real loans; no record of analysts' decisions; Lending Club data (US, 2007 to 2018), so a real lender would need retraining. Credit scoring is high-risk under the EU AI Act: a person must stay in the loop and be able to override.
 
-**Final decision: conditional go.** Use it to prepare and prioritise analysts' work, never to approve or decline alone: on the loans it decides automatically it is as accurate as a simple rule, so its value is cheaper errors, the memo and the time saved.
+**Final decision: conditional go.** Clear cases (below 15% or at 29% and above) are handled automatically with a routine human spot check; the grey zone, invalid inputs and Gemini failures always go to an analyst, who can override any decision. On the loans it decides automatically it is as accurate as a simple rule, so its value is cheaper errors, the memo and the time saved.
 
 ## How to run it
 
@@ -279,4 +279,4 @@ Limits: only 61 real loans; no record of analysts' decisions; Lending Club data 
 
 ## AI use
 
-We used Claude (Anthropic) throughout. Santiago used it to choose the product and the business case, split the work across six roles with a shared prompt, and write and debug the parser, training script, pipeline, evaluation files and drift-tuning script, running and checking every command himself. Each teammate used Claude with that same prompt for their own piece. Gemini is part of the product (memo writer and judge). Every number in this report comes from a command we ran, the judge was compared against 24 hand-written labels, and the thresholds and cost assumptions are our own decisions. 
+We used Claude (Anthropic) throughout. Santiago used it to choose the product and the business case, split the work across six roles with a shared prompt, and write and debug the parser, training script, pipeline, evaluation files and drift-tuning script, running and checking every command himself. Each teammate used Claude with that same prompt for their own piece. Gemini is part of the product (memo writer and judge). Every number in this report comes from a command we ran, the judge was compared against 24 hand-written labels, and the thresholds and cost assumptions are our own decisions.
